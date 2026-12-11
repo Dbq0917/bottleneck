@@ -194,7 +194,7 @@ describe('Promises', function () {
         return c.last()
       })
       .then(function (results) {
-        c.checkResultsOrder([[1], [2], [5], [6], [3], [4]])
+        c.checkResultsOrder([[1], [5], [6], [2], [3], [4]])
         c.checkDuration(250)
       })
     })

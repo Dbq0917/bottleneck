@@ -84,6 +84,8 @@ class Bottleneck
     else
       throw new Bottleneck::BottleneckError "Invalid datastore type: #{@datastore}"
 
+    @_isLocal = @_store instanceof LocalDatastore
+
     @_queues.on "leftzero", => @_store.heartbeat?.ref?()
     @_queues.on "zero", => @_store.heartbeat?.unref?()
 
@@ -134,11 +136,31 @@ class Bottleneck
 
   _free: (index, job, options, eventInfo) ->
     try
-      { running } = await @_store.__free__ index, options.weight
+      if @_isLocal
+        { running } = @_store.__freeSync__ index, options.weight
+      else
+        { running } = await @_store.__free__ index, options.weight
       @Events.trigger "debug", "Freed #{options.id}", eventInfo
       if running == 0 and @empty() then @Events.trigger "idle"
     catch e
       @Events.trigger "error", e
+
+  _drainLocal: (capacity=null) ->
+    while @queued() > 0
+      queue = @_queues.getFirst()
+      next = queue.first()
+      { options } = next
+      if capacity? and options.weight > capacity then break
+      index = @_randomIndex()
+      registration = @_store.__registerSync__ index, options.weight, options.expiration
+      unless registration.success then break
+      queue.shift()
+      empty = @empty()
+      if empty then @Events.trigger "empty"
+      if registration.reservoir == 0 then @Events.trigger "depleted", empty
+      @_run index, next, registration.wait
+      if capacity? then capacity -= options.weight
+    null
 
   _run: (index, job, wait) ->
     job.doRun()
@@ -146,14 +168,24 @@ class Bottleneck
     run = @_run.bind @, index, job
     free = @_free.bind @, index, job
 
-    @_scheduled[index] =
-      timeout: setTimeout =>
-        job.doExecute @_limiter, clearGlobalState, run, free
-      , wait
-      expiration: if job.options.expiration? then setTimeout ->
+    entry =
+      timeout: null
+      expiration: if job.options.expiration? then setTimeout =>
         job.doExpire clearGlobalState, run, free
       , wait + job.options.expiration
       job: job
+      cancelled: false
+
+    start = =>
+      return if entry.cancelled or @_scheduled[index] != entry
+      job.doExecute @_limiter, clearGlobalState, run, free
+
+    if wait > 0
+      entry.timeout = setTimeout start, wait
+    else
+      @Promise.resolve().then start
+
+    @_scheduled[index] = entry
 
   _drainOne: (capacity) ->
     @_registerLock.schedule =>
@@ -206,8 +238,9 @@ class Bottleneck
       @_registerLock.schedule => @_submitLock.schedule =>
         for k, v of @_scheduled
           if @jobStatus(v.job.options.id) == "RUNNING"
-            clearTimeout v.timeout
-            clearTimeout v.expiration
+            v.cancelled = true
+            clearTimeout v.timeout if v.timeout?
+            clearTimeout v.expiration if v.expiration?
             v.job.doDrop { message: options.dropErrorMessage }
         @_dropAllQueued options.dropErrorMessage
         waitForExecuting(0)
@@ -249,7 +282,36 @@ class Bottleneck
       false
     else
       job.doReceive()
-      @_submitLock.schedule @_addToQueue, job
+      if @_isLocal
+        @_admitLocal job
+      else
+        @_submitLock.schedule @_addToQueue, job
+
+  _admitLocal: (job) ->
+    { args, options } = job
+    try
+      { reachedHWM, blocked, strategy } = @_store.__submitSync__ @queued(), options.weight
+    catch error
+      @Events.trigger "debug", "Could not queue #{options.id}", { args, options, error }
+      job.doDrop { error }
+      return @Promise.resolve false
+
+    if blocked
+      job.doDrop()
+      return @Promise.resolve true
+    else if reachedHWM
+      shifted = if strategy == Bottleneck::strategy.LEAK then @_queues.shiftLastFrom(options.priority)
+      else if strategy == Bottleneck::strategy.OVERFLOW_PRIORITY then @_queues.shiftLastFrom(options.priority + 1)
+      else if strategy == Bottleneck::strategy.OVERFLOW then job
+      if shifted? then shifted.doDrop()
+      if not shifted? or strategy == Bottleneck::strategy.OVERFLOW
+        if not shifted? then job.doDrop()
+        return @Promise.resolve reachedHWM
+
+    job.doQueue reachedHWM, blocked
+    @_queues.push job
+    @_drainLocal()
+    @Promise.resolve reachedHWM
 
   submit: (args...) ->
     if typeof args[0] == "function"

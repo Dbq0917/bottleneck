@@ -25,7 +25,7 @@ class LocalDatastore
           if @storeOptions.reservoirRefreshInterval? and now >= @_lastReservoirRefresh + @storeOptions.reservoirRefreshInterval
             @_lastReservoirRefresh = now
             @storeOptions.reservoir = @storeOptions.reservoirRefreshAmount
-            @instance._drainAll @computeCapacity()
+            @instance._drainLocal @computeCapacity()
 
           if @storeOptions.reservoirIncreaseInterval? and now >= @_lastReservoirIncrease + @storeOptions.reservoirIncreaseInterval
             { reservoirIncreaseAmount: amount, reservoirIncreaseMaximum: maximum, reservoir } = @storeOptions
@@ -33,7 +33,7 @@ class LocalDatastore
             incr = if maximum? then Math.min amount, maximum - reservoir else amount
             if incr > 0
               @storeOptions.reservoir += incr
-              @instance._drainAll @computeCapacity()
+              @instance._drainLocal @computeCapacity()
 
         , @heartbeatInterval).unref?()
     else clearInterval @heartbeat
@@ -55,7 +55,7 @@ class LocalDatastore
     await @yieldLoop()
     parser.overwrite options, options, @storeOptions
     @_startHeartbeat()
-    @instance._drainAll @computeCapacity()
+    @instance._drainLocal @computeCapacity()
     true
 
   __running__: ->
@@ -88,7 +88,7 @@ class LocalDatastore
   __incrementReservoir__: (incr) ->
     await @yieldLoop()
     reservoir = @storeOptions.reservoir += incr
-    @instance._drainAll @computeCapacity()
+    @instance._drainLocal @computeCapacity()
     reservoir
 
   __currentReservoir__: ->
@@ -105,7 +105,17 @@ class LocalDatastore
     @check weight, now
 
   __register__: (index, weight, expiration) ->
-    await @yieldLoop()
+    await @Promise.resolve()
+    now = Date.now()
+    if @conditionsCheck weight
+      @_running += weight
+      if @storeOptions.reservoir? then @storeOptions.reservoir -= weight
+      wait = Math.max @_nextRequest - now, 0
+      @_nextRequest = now + wait + @storeOptions.minTime
+      { success: true, wait, reservoir: @storeOptions.reservoir }
+    else { success: false }
+
+  __registerSync__: (index, weight, expiration) ->
     now = Date.now()
     if @conditionsCheck weight
       @_running += weight
@@ -118,7 +128,19 @@ class LocalDatastore
   strategyIsBlock: -> @storeOptions.strategy == 3
 
   __submit__: (queueLength, weight) ->
-    await @yieldLoop()
+    await @Promise.resolve()
+    if @storeOptions.maxConcurrent? and weight > @storeOptions.maxConcurrent
+      throw new BottleneckError("Impossible to add a job having a weight of #{weight} to a limiter having a maxConcurrent setting of #{@storeOptions.maxConcurrent}")
+    now = Date.now()
+    reachedHWM = @storeOptions.highWater? and queueLength == @storeOptions.highWater and not @check(weight, now)
+    blocked = @strategyIsBlock() and (reachedHWM or @isBlocked now)
+    if blocked
+      @_unblockTime = now + @computePenalty()
+      @_nextRequest = @_unblockTime + @storeOptions.minTime
+      @instance._dropAllQueued()
+    { reachedHWM, blocked, strategy: @storeOptions.strategy }
+
+  __submitSync__: (queueLength, weight) ->
     if @storeOptions.maxConcurrent? and weight > @storeOptions.maxConcurrent
       throw new BottleneckError("Impossible to add a job having a weight of #{weight} to a limiter having a maxConcurrent setting of #{@storeOptions.maxConcurrent}")
     now = Date.now()
@@ -131,10 +153,16 @@ class LocalDatastore
     { reachedHWM, blocked, strategy: @storeOptions.strategy }
 
   __free__: (index, weight) ->
-    await @yieldLoop()
+    await @Promise.resolve()
     @_running -= weight
     @_done += weight
     @instance._drainAll @computeCapacity()
+    { running: @_running }
+
+  __freeSync__: (index, weight) ->
+    @_running -= weight
+    @_done += weight
+    @instance._drainLocal @computeCapacity()
     { running: @_running }
 
 module.exports = LocalDatastore

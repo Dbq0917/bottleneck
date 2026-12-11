@@ -227,7 +227,7 @@ describe('General', function () {
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 1 }, c.slowPromise, 100, null, 1), 1)
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 2 }, c.slowPromise, 200, null, 2), 2)
       c.pNoErrVal(c.limiter.schedule({ weight: 2, id: 3 }, c.slowPromise, 100, null, 3), 3)
-      c.mustEqual(c.limiter.counts(), { RECEIVED: 3, QUEUED: 0, RUNNING: 0, EXECUTING: 0 })
+      c.mustEqual(c.limiter.counts(), { RECEIVED: 0, QUEUED: 1, RUNNING: 2, EXECUTING: 0 })
 
       return c.wait(50)
       .then(function () {
@@ -252,7 +252,7 @@ describe('General', function () {
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 1 }, c.slowPromise, 100, null, 1), 1)
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 2 }, c.slowPromise, 200, null, 2), 2)
       c.pNoErrVal(c.limiter.schedule({ weight: 2, id: 3 }, c.slowPromise, 100, null, 3), 3)
-      c.mustEqual(c.limiter.counts(), { RECEIVED: 3, QUEUED: 0, RUNNING: 0, EXECUTING: 0, DONE: 0 })
+      c.mustEqual(c.limiter.counts(), { RECEIVED: 0, QUEUED: 1, RUNNING: 2, EXECUTING: 0, DONE: 0 })
 
       return c.wait(50)
       .then(function () {
@@ -286,10 +286,11 @@ describe('General', function () {
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 1 }, c.slowPromise, 100, null, 1), 1)
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 2 }, c.slowPromise, 200, null, 2), 2)
       c.pNoErrVal(c.limiter.schedule({ weight: 2, id: 3 }, c.slowPromise, 100, null, 3), 3)
-      c.mustEqual(c.limiter.counts(), { RECEIVED: 3, QUEUED: 0, RUNNING: 0, EXECUTING: 0, DONE: 0 })
+      c.mustEqual(c.limiter.counts(), { RECEIVED: 0, QUEUED: 1, RUNNING: 2, EXECUTING: 0, DONE: 0 })
 
       c.mustEqual(c.limiter.jobs(), ['1', '2', '3'])
-      c.mustEqual(c.limiter.jobs('RECEIVED'), ['1', '2', '3'])
+      c.mustEqual(c.limiter.jobs('QUEUED'), ['3'])
+      c.mustEqual(c.limiter.jobs('RUNNING'), ['1', '2'])
 
       return c.wait(50)
       .then(function () {
@@ -348,9 +349,9 @@ describe('General', function () {
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 1 }, c.slowPromise, 100, null, 1), 1)
       c.pNoErrVal(c.limiter.schedule({ weight: 1, id: 2 }, c.slowPromise, 200, null, 2), 2)
       c.pNoErrVal(c.limiter.schedule({ weight: 2, id: 3 }, c.slowPromise, 100, null, 3), 3)
-      c.mustEqual(c.limiter.counts(), { RECEIVED: 3, QUEUED: 0, RUNNING: 0, EXECUTING: 0, DONE: 0 })
+      c.mustEqual(c.limiter.counts(), { RECEIVED: 0, QUEUED: 1, RUNNING: 2, EXECUTING: 0, DONE: 0 })
 
-      c.mustEqual([onReceived, onQueued, onScheduled, onExecuting, onDone], [3, 0, 0, 0, 0])
+      c.mustEqual([onReceived, onQueued, onScheduled, onExecuting, onDone], [3, 3, 2, 0, 0])
 
       return c.wait(50)
       .then(function () {
@@ -410,7 +411,7 @@ describe('General', function () {
       .then(function () {
         c.checkDuration(250)
         c.checkResultsOrder([[1], [2], [3]])
-        c.mustEqual(calledEmpty, 3)
+        c.mustEqual(calledEmpty, 4)
         c.mustEqual(calledIdle, 2)
         c.mustEqual(calledDepleted, 0)
         return c.last()
@@ -437,7 +438,7 @@ describe('General', function () {
       .then(function () {
         c.mustEqual(calledEmptyOnce, 1)
         c.mustEqual(calledIdleOnce, 1)
-        c.mustEqual(calledEmpty, 1)
+        c.mustEqual(calledEmpty, 2)
         c.mustEqual(calledIdle, 1)
         return c.pNoErrVal(c.limiter.schedule(c.promise, null, 3), 3)
       })
@@ -446,7 +447,7 @@ describe('General', function () {
         c.checkResultsOrder([[1], [2], [3]])
         c.mustEqual(calledEmptyOnce, 1)
         c.mustEqual(calledIdleOnce, 1)
-        c.mustEqual(calledEmpty, 2)
+        c.mustEqual(calledEmpty, 3)
         c.mustEqual(calledIdle, 2)
         c.mustEqual(calledDepleted, 0)
       })
@@ -551,13 +552,16 @@ describe('General', function () {
     it('Should support custom job weights', function () {
       c = makeTest({maxConcurrent: 2})
 
-      c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 1), 1)
-      c.pNoErrVal(c.limiter.schedule({ weight: 2 }, c.slowPromise, 200, null, 2), 2)
-      c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 3), 3)
-      c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 4), 4)
-      c.pNoErrVal(c.limiter.schedule({ weight: 0 }, c.slowPromise, 100, null, 5), 5)
+      var weightJobs = [
+        c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 1), 1),
+        c.pNoErrVal(c.limiter.schedule({ weight: 2 }, c.slowPromise, 200, null, 2), 2),
+        c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 3), 3),
+        c.pNoErrVal(c.limiter.schedule({ weight: 1 }, c.slowPromise, 100, null, 4), 4),
+        c.pNoErrVal(c.limiter.schedule({ weight: 0 }, c.slowPromise, 100, null, 5), 5)
+      ]
 
-      return c.last()
+      return Promise.all(weightJobs)
+      .then(function () { return c.last() })
       .then(function (results) {
         c.checkDuration(400)
         c.checkResultsOrder([[1], [2], [3], [4], [5]])
